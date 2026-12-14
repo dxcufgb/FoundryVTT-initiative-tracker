@@ -403,19 +403,29 @@
   left: 50%;
   top: 50%;
   z-index: 5;
-  display: flex;
+  /* At most --dxit-fan-line tokens a row (a column when vertical), never more than most of the screen: scrolls then */
+  display: grid;
+  grid-template-columns: repeat(var(--dxit-fan-line, 8), auto);
+  max-width: 80vw;
+  max-height: 80vh;
+  overflow: auto;
   gap: var(--dxit-gap);
   padding: var(--dxit-gap);
   border-radius: calc(var(--dxit-size) * 0.3 + var(--dxit-gap));
   background: rgba(14, 12, 10, 0.92);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
   opacity: 0;
-  transform: translate(-50%, -50%) scale(0.6);
+  /* Centred on the pile, moved back onto the screen near its edges (keepFanOnScreen) */
+  transform: translate(calc(-50% + var(--dxit-fan-dx, 0px)), calc(-50% + var(--dxit-fan-dy, 0px))) scale(0.6);
   transition: opacity 150ms ease, transform 150ms ease;
   pointer-events: none;
 }
-.dxit--vertical .dxit-pile-fan { flex-direction: column; }
-.dxit-pile:hover .dxit-pile-fan { opacity: 1; transform: translate(-50%, -50%); pointer-events: auto; }
+.dxit--vertical .dxit-pile-fan { grid-template-columns: none; grid-template-rows: repeat(var(--dxit-fan-line, 8), auto); grid-auto-flow: column; }
+.dxit-pile:hover .dxit-pile-fan {
+  opacity: 1;
+  transform: translate(calc(-50% + var(--dxit-fan-dx, 0px)), calc(-50% + var(--dxit-fan-dy, 0px)));
+  pointer-events: auto;
+}
 .dxit-pile-member {
   position: relative;
   flex: none;

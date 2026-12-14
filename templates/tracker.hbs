@@ -21,7 +21,7 @@
             {{#if this.style}}style="{{this.style}}"{{/if}}>
           <span class="dxit-pile-stack" aria-hidden="true">{{#each this.stack}}<img src="{{this.img}}" alt="" draggable="false" style="--dxit-i: {{this.index}};">{{/each}}</span>
           <span class="dxit-pile-count" aria-hidden="true"><i class="fa-solid fa-skull"></i>{{this.count}}</span>
-          <span class="dxit-pile-fan">
+          <span class="dxit-pile-fan" style="--dxit-fan-line: {{this.fanLine}};">
             {{#each this.members}}
             <span class="dxit-pile-member" data-combatant-id="{{this.id}}" data-tooltip="{{this.tooltip}}" data-tooltip-direction="{{@root.tooltipDirection}}"><img src="{{this.img}}" alt="{{this.name}}" draggable="false"><i class="dxit-defeated fa-solid fa-skull" aria-hidden="true"></i></span>
             {{/each}}

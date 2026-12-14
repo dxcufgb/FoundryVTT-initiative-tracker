@@ -30,7 +30,9 @@ settings, so every player sets it up their own way. No build step, no npm depend
   setting; ending deletes the combat like core's End Combat). `skipDeadTurn`: the responsible GM moves past dead
   combatants' turns (`isDead`: defeated, Dead, or an NPC at 0 on bar1 — Unconscious alone is not dead; never a player character at 0), one `nextTurn` at a time; not on a step back
   (`movedBackwards`) or Go to Turn from the tracker's context menu (update option `{[MODULE_ID]: {jumpToTurn: true}}`). World setting `skipDead`.
-  Every client remembers how the turn last moved (`skipsDead`: forward, not a jump), so the tracker can look ahead.
+  Every client remembers the last turn change (`lastMoveOf`); `skipsDead` holds only while the turn is still where a
+  forward, non-jump change put it onto an already dead combatant, a GM is online and it is still dead. One that dies
+  during its own turn keeps it (nothing skips it).
 - `scripts/badges.js` – the numbers on tokens: a PIXI container per token, child of the Token object, re-attached from
   `drawToken` because a token redraw destroys its children.
 - `scripts/order.js` – pure helpers: `groupDead` (piles), `nextPosition` (core's `nextTurn`), `pastDead`,
@@ -60,7 +62,8 @@ settings, so every player sets it up their own way. No build step, no npm depend
   current slot from beside the track while fading in (`animateChips`).
 - Smooth skip: the tracker draws as current `displayPosition`: the combat's own turn, or the one this client just asked
   for with Next / End turn (`predictNextTurn`, drawn on the click, dropped after `PENDING_MS` or once the combat gets
-  there), moved on `pastDead` while `skipsDead` holds. So skipping dead turns is one slide on every client and the
+  there; a Go to Turn or step back from any client since the click drops it), moved on `pastDead` while `skipsDead`
+  holds. So skipping dead turns is one slide on every client and the
   GM's step-by-step `nextTurn` updates change nothing on screen. Turn changes render at once (`refreshNow`, no
   debounce); a render with the same markup and look as the last leaves the DOM alone (slides keep running). Slides use
   one even curve (`EASE`), a bit longer when the current turn moved several turns (`slideTiming`).

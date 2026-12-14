@@ -11,7 +11,7 @@
  * the same markup changes nothing, so slides already running carry on.
  */
 import { MODULE_ID, TEMPLATE_PATH, escapeHTML, setting, clamp, t } from "./util.js";
-import { countHostiles, isDown, isDead, isGone, skipsDead, JUMP_OPTION } from "./encounter.js";
+import { countHostiles, isDown, isDead, isGone, skipsDead, lastMoveOf, JUMP_OPTION } from "./encounter.js";
 import { spawnFlames, attachFlameLayer, activeFlames } from "./flames.js";
 import { crumb, errorName } from "./debug-recorder.js";
 import { windowTurns, padWindow, arcLayout, arcSideCount, arcExits, healthFraction, clampAnchor, sizeFactor, snapToCentre, nextShown, isRevealed,
@@ -51,6 +51,8 @@ const deadSince = new Map();
 /** A combatant joins a pile of the dead only once its dying animation (grey, skull, flames) has played. */
 const PILE_DELAY = 1800;
 let pileTimer = null;
+/** Most tokens in one row of a pile's fan. */
+const FAN_LINE = 8;
 /** For the Debug Recorder snapshot: renders done on this client and what the last one showed. */
 let renderCount = 0;
 let lastRender = null;
@@ -268,9 +270,12 @@ function displayPosition(combat) {
   const n = combat.turns.length;
   let position = real;
   let ahead = skipsDead(combat);
+  // A Go to Turn or a step back (from any client) since the click wins over the prediction.
+  const move = lastMoveOf(combat);
+  if (pending && move && move.at >= pending.at && (move.jump || !move.forward)) pending = null;
   if (pending?.combatId === combat.id && Date.now() < pending.until && turnPosition(pending, n) > turnPosition(real, n)) {
     position = { round: pending.round, turn: pending.turn };
-    ahead = !!game.settings.get(MODULE_ID, "skipDead");
+    ahead = !!game.settings.get(MODULE_ID, "skipDead") && !!game.users?.activeGM;
   } else pending = null;
   if (!ahead) return { ...position, skipped: 0 };
   return pastDead(position, combat.turns.map(c => isDead(c)));
@@ -287,7 +292,7 @@ function predictNextTurn(combat) {
   const real = { round: combat.round, turn: combat.turn };
   const ahead = pending?.combatId === combat.id && turnPosition(pending, n) > turnPosition(real, n);
   const next = nextPosition(ahead ? pending : real, combat.turns.map(c => c.isDefeated), !!combat.settings?.skipDefeated);
-  pending = { combatId: combat.id, ...next, until: Date.now() + PENDING_MS };
+  pending = { combatId: combat.id, ...next, at: Date.now(), until: Date.now() + PENDING_MS };
   refreshNow();
   // If the turn never gets there (refused, or changed elsewhere), the tracker goes back to the combat's own turn.
   setTimeout(() => refresh(), PENDING_MS + 50);
@@ -302,7 +307,9 @@ function predictNextTurn(combat) {
  * @returns {{list: object[], pileOf: Map<string, string>}}  the list with piles, and member id -> pile id
  */
 function pileUp(turns) {
-  const min = clamp(setting("groupDead"), 0, 10, 3);
+  // 0 = off; 1 means 2 (a pile of one is just the token).
+  const setValue = Math.floor(clamp(setting("groupDead"), 0, 10, 3));
+  const min = setValue > 0 ? Math.max(2, setValue) : 0;
   const now = Date.now();
   let wait = Infinity;
   for (const turn of turns) {
@@ -321,7 +328,7 @@ function pileUp(turns) {
     pileTimer = setTimeout(() => refresh(), Math.max(0, wait) + 20);
   }
   const pileOf = new Map();
-  const list = groupDead(turns, Math.max(min, min > 0 ? 2 : 0)).map(entry => {
+  const list = groupDead(turns, min).map(entry => {
     if (!entry.pile) return entry;
     for (const m of entry.members) pileOf.set(m.id, entry.id);
     return pileData(entry);
@@ -336,6 +343,8 @@ function pileData(pile) {
     id: pile.id,
     pile: true,
     count,
+    // The fan wraps into rows (columns when vertical) of at most this many tokens.
+    fanLine: Math.min(count, FAN_LINE),
     memberIds: pile.members.map(m => m.id).join(" "),
     stack: pile.members.slice(0, 3).map((m, i) => ({ img: m.img, index: i })),
     members: pile.members.map(m => ({ id: m.id, name: m.name, img: m.img, tooltip: m.tooltip })),
@@ -1087,7 +1096,33 @@ function combatantOf(el) {
   return id ? trackedCombat()?.combatants.get(id) ?? null : null;
 }
 
+/**
+ * A pile's fan opens centred on the pile; near the edge of the screen it is moved back onto it (by --dxit-fan-dx/dy,
+ * in the tracker's CSS pixels). Uses layout sizes, so the fan's opening animation doesn't matter.
+ */
+function keepFanOnScreen(pile) {
+  const fan = pile.querySelector(".dxit-pile-fan");
+  if (!fan) return;
+  const box = element.getBoundingClientRect();
+  const sx = element.offsetWidth ? box.width / element.offsetWidth : 1;
+  const sy = element.offsetHeight ? box.height / element.offsetHeight : 1;
+  const at = pile.getBoundingClientRect();
+  const vp = viewport();
+  const margin = 4;
+  const w = fan.offsetWidth * sx;
+  const h = fan.offsetHeight * sy;
+  const shift = (centre, size, max) => {
+    const start = centre - size / 2;
+    if (start < margin) return margin - start;
+    if (start + size > max - margin) return Math.max(margin - start, max - margin - (start + size));
+    return 0;
+  };
+  fan.style.setProperty("--dxit-fan-dx", `${shift(at.left + at.width / 2, w, vp.width) / sx}px`);
+  fan.style.setProperty("--dxit-fan-dy", `${shift(at.top + at.height / 2, h, vp.height) / sy}px`);
+}
+
 function bindChips() {
+  for (const pile of element.querySelectorAll(".dxit-pile")) pile.addEventListener("pointerenter", () => keepFanOnScreen(pile));
   for (const chip of element.querySelectorAll(MENU_TARGETS)) {
     chip.addEventListener("pointerenter", event => {
       const token = combatantOf(chip)?.token?.object;
@@ -1158,6 +1193,7 @@ function goToTurn(combatant) {
   if (!game.user.isGM || !combat?.started || !combatant) return;
   const turn = combat.turns.findIndex(c => c.id === combatant.id);
   if (turn < 0 || turn === combat.turn) return;
+  pending = null;
   crumb("tracker.goToTurn", { round: combat.round, fromTurn: combat.turn, toTurn: turn });
   return combat.update({ turn }, { [MODULE_ID]: { [JUMP_OPTION]: true } });
 }

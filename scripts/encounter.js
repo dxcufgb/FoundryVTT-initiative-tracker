@@ -137,19 +137,30 @@ export function forgetEncounter(combat) {
 let skipping = false;
 /** combat id -> {round, turn} at the last update, to tell a step back from a step forward. */
 const lastPosition = new Map();
-/** combat id -> how the turn last moved, on every client: {forward, jump}. */
+/**
+ * combat id -> the last turn change, on every client: {round, turn, forward, jump, landedDead, at}. `landedDead`: the
+ * turn moved forward (not a jump) onto a combatant that was already dead, so the GM is about to move it on.
+ */
 const lastMove = new Map();
 
+/** The last turn change of the combat seen on this client (see lastMove), or null. */
+export function lastMoveOf(combat) {
+  return (combat && lastMove.get(combat.id)) ?? null;
+}
+
 /**
- * Will the turn move on past the dead combatant whose turn it is? True when "skip dead" is on and the turn last moved
- * forward (not a step back, not Go to Turn): the tracker then already shows the next living turn as the current one,
- * so every client draws one slide instead of one per skipped turn. Every client knows, not just the GM.
+ * Will the turn move on past the dead combatant whose turn it is? True when "skip dead" is on, a GM is there to do it,
+ * and the turn moved forward (not a step back, not Go to Turn) onto a combatant that was already dead and still is:
+ * the tracker then already shows the next living turn as the current one, so every client draws one slide instead of
+ * one per skipped turn. Every client knows, not just the GM. A combatant that dies during its own turn keeps it until
+ * the turn actually moves on (nobody skips it).
  * @param {Combat} combat
  */
 export function skipsDead(combat) {
-  if (!combat?.started || !game.settings.get(MODULE_ID, "skipDead")) return false;
+  if (!combat?.started || !game.settings.get(MODULE_ID, "skipDead") || !game.users?.activeGM) return false;
   const move = lastMove.get(combat.id);
-  return !!move && move.forward && !move.jump;
+  if (!move?.landedDead || move.round !== combat.round || move.turn !== combat.turn) return false;
+  return !!combat.combatant && isDead(combat.combatant);
 }
 
 /** Option on a turn change made by the tracker's right-click jump: never skipped. */
@@ -170,7 +181,10 @@ export function skipDeadTurn(combat, options = {}) {
   const now = { round: combat.round, turn: combat.turn };
   lastPosition.set(combat.id, now);
   const jump = !!options?.[MODULE_ID]?.[JUMP_OPTION];
-  lastMove.set(combat.id, { forward: !movedBackwards(before, now, options?.direction), jump });
+  const forward = !movedBackwards(before, now, options?.direction);
+  const landedDead = forward && !jump && !!combat.started && !!combat.combatant && isDead(combat.combatant)
+    && combat.combatants.some(c => !isDead(c));
+  lastMove.set(combat.id, { ...now, forward, jump, landedDead, at: Date.now() });
   if (!isResponsibleGM() || !game.settings.get(MODULE_ID, "skipDead") || skipping) return;
   if (jump) return;
   if (movedBackwards(before, now, options?.direction)) return;
@@ -191,6 +205,9 @@ export function skipDeadTurn(combat, options = {}) {
       crumb("skipDead.done", { skipped, round: combat.round, turn: combat.turn });
     } catch (err) {
       console.error(`${MODULE_ID} | skipping a dead combatant's turn failed`, err);
+      // The turn stays on the dead combatant: stop showing the next one as current (from the next render).
+      const move = lastMove.get(combat.id);
+      if (move) move.landedDead = false;
       crumb("error.caught", { area: "skipDead", error: errorName(err) });
     } finally {
       skipping = false;
