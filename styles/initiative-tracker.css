@@ -352,3 +352,102 @@
 /* Death flames: a layer over the tracker that the flame canvases sit in */
 .dxit-fx { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: visible; }
 .dxit-flames { position: absolute; pointer-events: none; }
+
+/* Piles of the dead: a run of dead combatants in one token's place, up to three grey portraits stacked, with a count */
+#dxit-tracker .dxit-pile { background: none; box-shadow: none; cursor: default; }
+.dxit-pile-stack { position: absolute; inset: 0; pointer-events: none; }
+/* A ribbon's pile is a little wider than a token, so the stack can be read; on the semicircle it keeps its slot. */
+#dxit-tracker.dxit--horizontal:not(.dxit--layout-arc) .dxit-pile { width: calc(var(--dxit-size) * var(--dxit-scale, 1) * 1.3); }
+#dxit-tracker.dxit--vertical:not(.dxit--layout-arc) .dxit-pile { height: calc(var(--dxit-size) * var(--dxit-scale, 1) * 1.3); }
+.dxit-pile-stack img {
+  position: absolute;
+  top: 15%;
+  left: calc(var(--dxit-i) * 15%);
+  z-index: calc(3 - var(--dxit-i));
+  width: auto;
+  height: 70%;
+  aspect-ratio: 1;
+  border-radius: var(--dxit-radius);
+  box-shadow: 0 0 0 1.5px #7a7a7a, 0 1px 3px rgba(0, 0, 0, 0.8);
+  object-fit: cover;
+  opacity: 0.75;
+  filter: grayscale(1) brightness(0.7);
+}
+#dxit-tracker.dxit--horizontal:not(.dxit--layout-arc) .dxit-pile-stack img { left: calc(var(--dxit-i) * 18%); }
+/* Vertical ribbon: the stack runs down the pile */
+#dxit-tracker.dxit--vertical:not(.dxit--layout-arc) .dxit-pile-stack img { left: 15%; top: calc(var(--dxit-i) * 18%); width: 70%; height: auto; }
+.dxit-pile-count {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: rgba(14, 12, 10, 0.9);
+  color: #e8e0d0;
+  font-size: max(9px, calc(var(--dxit-size) * 0.28));
+  font-weight: bold;
+  line-height: max(14px, calc(var(--dxit-size) * 0.42));
+  white-space: nowrap;
+  pointer-events: none;
+}
+.dxit-pile-count i { font-size: 0.8em; opacity: 0.8; }
+
+/* Hovering a pile fans it out over its neighbours (it takes no room of its own, so nothing else moves) */
+.dxit-pile:hover { z-index: 5; }
+.dxit-pile-fan {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 5;
+  /* At most --dxit-fan-line tokens a row (a column when vertical), never more than most of the screen: scrolls then */
+  display: grid;
+  grid-template-columns: repeat(var(--dxit-fan-line, 8), auto);
+  max-width: 80vw;
+  max-height: 80vh;
+  overflow: auto;
+  gap: var(--dxit-gap);
+  padding: var(--dxit-gap);
+  border-radius: calc(var(--dxit-size) * 0.3 + var(--dxit-gap));
+  background: rgba(14, 12, 10, 0.92);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  opacity: 0;
+  /* Centred on the pile, moved back onto the screen near its edges (keepFanOnScreen) */
+  transform: translate(calc(-50% + var(--dxit-fan-dx, 0px)), calc(-50% + var(--dxit-fan-dy, 0px))) scale(0.6);
+  transition: opacity 150ms ease, transform 150ms ease;
+  pointer-events: none;
+}
+.dxit--vertical .dxit-pile-fan { grid-template-columns: none; grid-template-rows: repeat(var(--dxit-fan-line, 8), auto); grid-auto-flow: column; }
+.dxit-pile:hover .dxit-pile-fan {
+  opacity: 1;
+  transform: translate(calc(-50% + var(--dxit-fan-dx, 0px)), calc(-50% + var(--dxit-fan-dy, 0px)));
+  pointer-events: auto;
+}
+.dxit-pile-member {
+  position: relative;
+  flex: none;
+  width: calc(var(--dxit-size) * 0.85);
+  height: calc(var(--dxit-size) * 0.85);
+  border-radius: var(--dxit-radius);
+  box-shadow: 0 0 0 2px #7a7a7a;
+  cursor: pointer;
+}
+.dxit-pile-member img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--dxit-radius);
+  object-fit: cover;
+  filter: grayscale(1) brightness(0.6);
+  pointer-events: none;
+}
+.dxit-pile-member .dxit-defeated { font-size: calc(var(--dxit-size) * 0.38); }
+.dxit-pile-member:hover,
+.dxit-pile-member.dxit-chip--hovered { box-shadow: 0 0 0 2px #7a7a7a, 0 0 0 4px rgba(255, 255, 255, 0.5); }
+/* A token going into a pile: a grey copy that slides there and fades */
+.dxit-pile-ghost { position: absolute; z-index: 3; border-radius: var(--dxit-radius); pointer-events: none; }
+.dxit-pile-ghost img { display: block; width: 100%; height: 100%; border-radius: var(--dxit-radius); object-fit: cover; filter: grayscale(1) brightness(0.6); }
+#dxit-tracker.dxit--layout-arc .dxit-pile:hover .dxit-pile-member { pointer-events: auto; }

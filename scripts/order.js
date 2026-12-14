@@ -374,3 +374,86 @@ export function movedBackwards(before, after, direction) {
   if (direction === 1 || !before) return false;
   return after.round < before.round || (after.round === before.round && after.turn < before.turn);
 }
+
+/**
+ * Piles of the dead: every run of at least `min` turns in a row marked `pileable` (dead, not the current turn, and
+ * done dying) becomes one entry {id: "pile:<first id>", pile: true, members: [turns]} in their place. A run never
+ * wraps from the last turn to the first, so a pile never spans the round line. `min` below 2 turns it off.
+ * @param {object[]} turns  in initiative order
+ * @param {number} min
+ */
+export function groupDead(turns, min) {
+  const list = Array.isArray(turns) ? turns : [];
+  const least = Math.floor(Number(min) || 0);
+  if (least < 2) return list;
+  const out = [];
+  let run = [];
+  const flush = () => {
+    if (run.length >= least) out.push({ id: `pile:${run[0].id}`, pile: true, members: run });
+    else out.push(...run);
+    run = [];
+  };
+  for (const turn of list) {
+    if (turn?.pileable) run.push(turn);
+    else {
+      flush();
+      out.push(turn);
+    }
+  }
+  flush();
+  return out;
+}
+
+/** A turn position as one number, so two can be compared: later turns are bigger. */
+export function turnPosition({ round, turn }, count) {
+  return (Number(round) || 0) * Math.max(1, Number(count) || 1) + (Number(turn) || 0);
+}
+
+/**
+ * Where core's Combat#nextTurn goes from `position` (v13): the next turn, or the first turn of the next round after
+ * the last one. With core's own "Skip Defeated" combat setting it passes turns marked in `defeated`.
+ * @param {{round: number, turn: number|null}} position
+ * @param {boolean[]} defeated  per turn, in order
+ * @param {boolean} [skipDefeated]
+ * @returns {{round: number, turn: number}}
+ */
+export function nextPosition({ round, turn }, defeated = [], skipDefeated = false) {
+  const n = defeated.length;
+  const r = Number(round) || 0;
+  let next = null;
+  for (let i = (Number.isInteger(turn) ? turn : -1) + 1; i < n; i++) {
+    if (skipDefeated && defeated[i]) continue;
+    next = i;
+    break;
+  }
+  if (r === 0 || next === null) {
+    let first = 0;
+    if (skipDefeated) first = Math.max(0, defeated.findIndex(d => !d));
+    return { round: r + 1, turn: first };
+  }
+  return { round: r, turn: next };
+}
+
+/**
+ * From `position` forward to the first turn that isn't dead (wrapping into the next round), the way the "skip dead"
+ * setting moves the turn on. Unchanged when every turn is dead. `skipped` = dead turns passed.
+ * @param {{round: number, turn: number}} position
+ * @param {boolean[]} dead  per turn, in order
+ * @returns {{round: number, turn: number, skipped: number}}
+ */
+export function pastDead({ round, turn }, dead = []) {
+  const n = dead.length;
+  if (!n || !Number.isInteger(turn) || dead.every(Boolean)) return { round, turn, skipped: 0 };
+  let r = round;
+  let i = turn;
+  let skipped = 0;
+  while (dead[i] && skipped < n) {
+    i++;
+    skipped++;
+    if (i >= n) {
+      i = 0;
+      r++;
+    }
+  }
+  return { round: r, turn: i, skipped };
+}

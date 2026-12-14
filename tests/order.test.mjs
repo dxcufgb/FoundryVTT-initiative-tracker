@@ -276,3 +276,37 @@ test("afterHidden, centred: the hidden current turn keeps offset 0, earlier turn
   assert.deepEqual(out.entries.map(e => e.offset), [-2, -1, 1, 2, 3]);
   assert.ok(!out.entries.some(e => e.offset === 0));
 });
+
+test("groupDead: runs of pileable turns become one pile, never across the round line", async () => {
+  const { groupDead } = await import("../scripts/order.js");
+  const mk = s => [...s].map((ch, i) => ({ id: `${ch}${i}`, pileable: ch === "x" }));
+  const show = list => list.map(e => (e.pile ? `[${e.members.length}]` : e.id[0])).join("");
+  assert.equal(show(groupDead(mk("axxxbxxc"), 3)), "a[3]bxxc");
+  assert.equal(show(groupDead(mk("axxxbxxc"), 2)), "a[3]b[2]c");
+  assert.equal(show(groupDead(mk("xxaxx"), 3)), "xxaxx");
+  assert.equal(show(groupDead(mk("xxxx"), 0)), "xxxx");
+  assert.equal(show(groupDead(mk("xxxx"), 1)), "xxxx");
+  const pile = groupDead(mk("axxx"), 3)[1];
+  assert.equal(pile.id, "pile:x1");
+  assert.deepEqual(pile.members.map(m => m.id), ["x1", "x2", "x3"]);
+});
+
+test("nextPosition follows core's nextTurn, with and without Skip Defeated", async () => {
+  const { nextPosition } = await import("../scripts/order.js");
+  const defeated = [false, true, false, true];
+  assert.deepEqual(nextPosition({ round: 1, turn: 0 }, defeated), { round: 1, turn: 1 });
+  assert.deepEqual(nextPosition({ round: 1, turn: 0 }, defeated, true), { round: 1, turn: 2 });
+  assert.deepEqual(nextPosition({ round: 1, turn: 2 }, defeated, true), { round: 2, turn: 0 });
+  assert.deepEqual(nextPosition({ round: 1, turn: 3 }, defeated), { round: 2, turn: 0 });
+  assert.deepEqual(nextPosition({ round: 2, turn: 3 }, [true, false, false, false], true), { round: 3, turn: 1 });
+});
+
+test("pastDead moves forward to the next living turn, wrapping into the next round", async () => {
+  const { pastDead, turnPosition } = await import("../scripts/order.js");
+  const dead = [false, true, true, false, true];
+  assert.deepEqual(pastDead({ round: 1, turn: 1 }, dead), { round: 1, turn: 3, skipped: 2 });
+  assert.deepEqual(pastDead({ round: 1, turn: 4 }, dead), { round: 2, turn: 0, skipped: 1 });
+  assert.deepEqual(pastDead({ round: 1, turn: 3 }, dead), { round: 1, turn: 3, skipped: 0 });
+  assert.deepEqual(pastDead({ round: 1, turn: 1 }, [true, true]), { round: 1, turn: 1, skipped: 0 });
+  assert.ok(turnPosition({ round: 2, turn: 0 }, 5) > turnPosition({ round: 1, turn: 4 }, 5));
+});

@@ -30,9 +30,14 @@ settings, so every player sets it up their own way. No build step, no npm depend
   setting; ending deletes the combat like core's End Combat). `skipDeadTurn`: the responsible GM moves past dead
   combatants' turns (`isDead`: defeated, Dead, or an NPC at 0 on bar1 — Unconscious alone is not dead; never a player character at 0), one `nextTurn` at a time; not on a step back
   (`movedBackwards`) or Go to Turn from the tracker's context menu (update option `{[MODULE_ID]: {jumpToTurn: true}}`). World setting `skipDead`.
+  Every client remembers the last turn change (`lastMoveOf`); `skipsDead` holds only while the turn is still where a
+  forward, non-jump change put it onto an already dead combatant, a GM is online, it is still dead and at most
+  `SKIP_WAIT_MS` have passed (a failed skip shows the real turn again on every client). One that dies
+  during its own turn keeps it (nothing skips it).
 - `scripts/badges.js` – the numbers on tokens: a PIXI container per token, child of the Token object, re-attached from
   `drawToken` because a token redraw destroys its children.
-- `scripts/order.js` – pure helpers: `windowTurns` (current turn at the start / centre / end or fixed order, round
+- `scripts/order.js` – pure helpers: `groupDead` (piles), `nextPosition` (core's `nextTurn`), `pastDead`,
+  `turnPosition`, `windowTurns` (current turn at the start / centre / end or fixed order, round
   dividers, limit with +N, each turn's offset from the current one), `arcLayout` (semicircle geometry), `sizeFactor`
   (equal or tapering sizes), `orderNumbers`, `healthFraction`, `clampAnchor`. Tested in Node.
 - `scripts/debug-recorder.js` – optional integration with Dxcufgb's Debug Recorder (`dxcufgbs-debug-recorder`, not a
@@ -56,6 +61,21 @@ settings, so every player sets it up their own way. No build step, no npm depend
   reload; dropped when the combat is deleted). The numbers on tokens use
   the same list (no gaps that give a hidden or unrevealed combatant away). A revealed current turn slides into the
   current slot from beside the track while fading in (`animateChips`).
+- Smooth skip: the tracker draws as current `displayPosition`: the combat's own turn, or the one this client just asked
+  for with Next / End turn (`predictNextTurn`, drawn on the click, dropped after `PENDING_MS` or once the combat gets
+  there; a Go to Turn or step back from any client since the click drops it), moved on `pastDead` while `skipsDead`
+  holds. So skipping dead turns is one slide on every client and the
+  GM's step-by-step `nextTurn` updates change nothing on screen. Turn changes render at once (`refreshNow`, no
+  debounce); a render with the same markup and look as the last leaves the DOM alone (slides keep running). Slides use
+  one even curve (`EASE`), a bit longer when the current turn moved several turns (`slideTiming`).
+- Piles of the dead (client setting `groupDead`, 0 = off): runs of at least that many dead (`isDead`) combatants in a
+  row, among those this user is shown, become one `.dxit-chip.dxit-pile` (`data-flip="pile:<first id>"`,
+  `data-members`). Only `isGone` combatants: a player character only with the Dead status, never one that is down
+  or marked defeated. Never the current turn, never across the round line. A combatant
+  joins only `PILE_DELAY` after this client saw it die (dying fade, skull and flames play on its own chip), then a
+  ghost slides into the pile (`slideIntoPiles`). Hover fans the pile out (`.dxit-pile-fan`, an overlay that moves
+  nothing); its `.dxit-pile-member`s take clicks, hover and the context menu like chips. A pile is one slot for the
+  window, limits and the semicircle; +N still counts combatants.
 - When the current turn is hidden from a player, the tracker centres on the next turn they see (`nextShown`,
   `windowTurns` `afterHidden`: the hidden turn keeps offset 0, so no shown turn is drawn as current; later turns 1, 2, …), so the tokens never all drop out.
 - The hostile counter (`showHostiles`) and initiative numbers (`showInitiative`, tooltip, `getOrder().initiative`)

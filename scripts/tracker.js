@@ -7,13 +7,15 @@
  * saved position it sits centred under the scene navigation (horizontal) or at the left edge of the map (vertical).
  *
  * The element is created once; a render replaces its inner HTML and re-binds the chip listeners. Renders are
- * debounced, so many hook calls in a row cost one render.
+ * debounced, so many hook calls in a row cost one render; a turn change is drawn at once. A render that would give
+ * the same markup changes nothing, so slides already running carry on.
  */
 import { MODULE_ID, TEMPLATE_PATH, escapeHTML, setting, clamp, t } from "./util.js";
-import { countHostiles, isDown, isDead, JUMP_OPTION } from "./encounter.js";
+import { countHostiles, isDown, isDead, isGone, skipsDead, lastMoveOf, JUMP_OPTION } from "./encounter.js";
 import { spawnFlames, attachFlameLayer, activeFlames } from "./flames.js";
 import { crumb, errorName } from "./debug-recorder.js";
-import { windowTurns, padWindow, arcLayout, arcSideCount, arcExits, healthFraction, clampAnchor, sizeFactor, snapToCentre, nextShown, isRevealed } from "./order.js";
+import { windowTurns, padWindow, arcLayout, arcSideCount, arcExits, healthFraction, clampAnchor, sizeFactor, snapToCentre, nextShown, isRevealed,
+  groupDead, nextPosition, pastDead, turnPosition } from "./order.js";
 
 const ELEMENT_ID = "dxit-tracker";
 const GRIP = 24;
@@ -28,7 +30,29 @@ let lastDead = null;
 /** True while the player drags the tracker: renders then leave its position alone. */
 let dragging = false;
 const thumbnails = new Map();
-const MOVE_MS = 380;
+const MOVE_MS = 420;
+/** Longest slide, when the turn passes over many dead ones at once. */
+const MOVE_MAX_MS = 700;
+/** An even curve: a fast start with a long crawl at the end looks like the tracker stops before it is done. */
+const EASE = "cubic-bezier(0.3, 0.1, 0.25, 1)";
+/**
+ * The turn change this client asked for (Next / End turn), drawn at once, before the server answers:
+ * {combatId, round, turn, until}. Dropped once the combat gets there, or after PENDING_MS.
+ */
+let pending = null;
+const PENDING_MS = 2500;
+/** The position drawn as current at the last render ({combatId, round, turn}), to time the next slide. */
+let lastShownPos = null;
+/** The last render's markup and look: a render that would change nothing leaves the tracker (and its slides) alone. */
+let lastHtml = null;
+let lastLook = null;
+/** combatant id -> when this client first saw it dead (0 = already dead when the tracker appeared). */
+const deadSince = new Map();
+/** A combatant joins a pile of the dead only once its dying animation (grey, skull, flames) has played. */
+const PILE_DELAY = 1800;
+let pileTimer = null;
+/** Most tokens in one row of a pile's fan. */
+const FAN_LINE = 8;
 /** For the Debug Recorder snapshot: renders done on this client and what the last one showed. */
 let renderCount = 0;
 let lastRender = null;
@@ -213,6 +237,8 @@ async function turnData(c, currentId) {
     down,
     // The skull is for the dead only (defeated, Dead, an NPC at 0); a player character at 0 is just down.
     dead: isDead(c),
+    // Only these go into a pile of the dead: never a player character that is just down or marked defeated.
+    gone: isGone(c),
     // A fallen combatant's ring is grey, whatever its disposition or player colour.
     ring: c.isDefeated || down ? "#7a7a7a" : ringColor(c),
     hp: hp === null ? null : { pct: Math.round(hp * 100), low: hp <= 0.25 },
@@ -232,14 +258,111 @@ function hostileContext(combat) {
   return { standing, total, dropped: Number.isFinite(before) && standing < before, cleared: standing === 0 };
 }
 
+/**
+ * The turn the tracker draws as current: the combat's own, or the one this client just asked for (Next / End turn)
+ * until the server's answer gets there; then, when the turn is moving on past dead combatants (skipsDead), the next
+ * living one. So skipping is one slide on every client, and the updates of each skipped turn change nothing on screen.
+ * @returns {{round: number, turn: number|null, skipped: number}}
+ */
+function displayPosition(combat) {
+  const real = { round: combat.round ?? 0, turn: combat.turn ?? null };
+  if (!combat.started || !Number.isInteger(real.turn)) return { ...real, skipped: 0 };
+  const n = combat.turns.length;
+  let position = real;
+  let ahead = skipsDead(combat);
+  // A Go to Turn or a step back (from any client) since the click wins over the prediction.
+  const move = lastMoveOf(combat);
+  if (pending && move && move.at >= pending.at && (move.jump || !move.forward)) pending = null;
+  if (pending?.combatId === combat.id && Date.now() < pending.until && turnPosition(pending, n) > turnPosition(real, n)) {
+    position = { round: pending.round, turn: pending.turn };
+    ahead = !!game.settings.get(MODULE_ID, "skipDead") && !!game.users?.activeGM;
+  } else pending = null;
+  if (!ahead) return { ...position, skipped: 0 };
+  return pastDead(position, combat.turns.map(c => isDead(c)));
+}
+
+/**
+ * Draws the turn change this client is about to ask for at once, so the tracker moves on the click rather than a
+ * server round trip later. The server's answer then changes nothing on screen.
+ */
+function predictNextTurn(combat) {
+  if (!combat?.started || !Number.isInteger(combat.turn)) return;
+  const n = combat.turns.length;
+  if (!n) return;
+  const real = { round: combat.round, turn: combat.turn };
+  const ahead = pending?.combatId === combat.id && turnPosition(pending, n) > turnPosition(real, n);
+  const next = nextPosition(ahead ? pending : real, combat.turns.map(c => c.isDefeated), !!combat.settings?.skipDefeated);
+  pending = { combatId: combat.id, ...next, at: Date.now(), until: Date.now() + PENDING_MS };
+  refreshNow();
+  // If the turn never gets there (refused, or changed elsewhere), the tracker goes back to the combat's own turn.
+  setTimeout(() => refresh(), PENDING_MS + 50);
+}
+
+/**
+ * Piles of the dead (setting "groupDead"): runs of dead combatants in a row become one pile. A combatant that has just
+ * died stays on its own until its dying animation has played, then slides into the pile. The current turn never goes
+ * into a pile, nor does a player character unless it has the Dead status (down or marked defeated, it is still in
+ * the fight: isGone).
+ * @param {object[]} turns  turnData entries, in initiative order
+ * @returns {{list: object[], pileOf: Map<string, string>}}  the list with piles, and member id -> pile id
+ */
+function pileUp(turns) {
+  // 0 = off; 1 means 2 (a pile of one is just the token).
+  const setValue = Math.floor(clamp(setting("groupDead"), 0, 10, 3));
+  const min = setValue > 0 ? Math.max(2, setValue) : 0;
+  const now = Date.now();
+  let wait = Infinity;
+  for (const turn of turns) {
+    if (!turn.gone) {
+      deadSince.delete(turn.id);
+      continue;
+    }
+    // Already dead when the tracker appeared: no dying animation to wait for.
+    if (!deadSince.has(turn.id)) deadSince.set(turn.id, lastRender ? now : 0);
+    const age = now - deadSince.get(turn.id);
+    turn.pileable = !turn.active && age >= PILE_DELAY;
+    if (!turn.pileable && !turn.active) wait = Math.min(wait, PILE_DELAY - age);
+  }
+  if (min >= 2 && Number.isFinite(wait)) {
+    clearTimeout(pileTimer);
+    pileTimer = setTimeout(() => refresh(), Math.max(0, wait) + 20);
+  }
+  const pileOf = new Map();
+  const list = groupDead(turns, min).map(entry => {
+    if (!entry.pile) return entry;
+    for (const m of entry.members) pileOf.set(m.id, entry.id);
+    return pileData(entry);
+  });
+  return { list, pileOf };
+}
+
+/** What the template needs for a pile: up to three stacked portraits, the count, and every member for the fan. */
+function pileData(pile) {
+  const count = pile.members.length;
+  return {
+    id: pile.id,
+    pile: true,
+    count,
+    // The fan wraps into rows (columns when vertical) of at most this many tokens.
+    fanLine: Math.min(count, FAN_LINE),
+    memberIds: pile.members.map(m => m.id).join(" "),
+    stack: pile.members.slice(0, 3).map((m, i) => ({ img: m.img, index: i })),
+    members: pile.members.map(m => ({ id: m.id, name: m.name, img: m.img, tooltip: m.tooltip })),
+    label: escapeHTML(t("Tracker.Pile", { count }))
+  };
+}
+
 /** Everything the template needs. */
 async function prepareContext(combat) {
   const layout = setting("layout");
   const vertical = setting("orientation") === "vertical";
   const size = clamp(setting("size"), 24, 96, 36);
-  const currentId = combat.started ? combat.combatant?.id ?? null : null;
+  const position = displayPosition(combat);
+  const current = combat.started ? combat.turns[position.turn] ?? null : null;
+  const currentId = current?.id ?? null;
   const shown = visibleCombatants(combat);
   const turns = await Promise.all(shown.map(c => turnData(c, currentId)));
+  const { list, pileOf } = pileUp(turns);
   // The current turn is hidden from this user: centre on the next one they see, one step after the hidden one.
   let anchorId = currentId;
   let afterHidden = false;
@@ -247,6 +370,7 @@ async function prepareContext(combat) {
     anchorId = nextShown(combat.turns.map(c => c.id), new Set(shown.map(c => c.id)), currentId);
     afterHidden = !!anchorId;
   }
+  if (anchorId && pileOf.has(anchorId)) anchorId = pileOf.get(anchorId);
 
   let entries;
   let more = 0;
@@ -259,7 +383,7 @@ async function prepareContext(combat) {
     const reach = clamp(setting("arcReach"), 1, 3, 2);
     const stretch = clamp(setting("arcWidth"), 100, 250, 100) / 100;
     const sides = arcSideCount({ size, reach, taper, stretch });
-    const windowed = windowTurns(turns, anchorId, { placement: "center", max: sides * 2 + 1, afterHidden });
+    const windowed = windowTurns(list, anchorId, { placement: "center", max: sides * 2 + 1, afterHidden });
     const onArc = e => e.offset !== null && Math.abs(e.offset) <= sides;
     const chips = windowed.entries.filter(e => !e.divider && onArc(e));
     const flip = !!setting("arcFlip");
@@ -312,7 +436,9 @@ async function prepareContext(combat) {
     let placement = setting("placement");
     if (pill && placement === "fixed") placement = "start";
     const max = expanded ? 0 : (pill ? (placement === "center" ? 3 : 2) : limit);
-    ({ entries, more } = windowTurns(turns, anchorId, { placement, max, afterHidden }));
+    ({ entries, more } = windowTurns(list, anchorId, { placement, max, afterHidden }));
+    // +N counts the combatants left out, a pile's members one by one.
+    if (more) more = turns.length - entries.reduce((n, e) => n + (e.divider ? 0 : e.pile ? e.members.length : 1), 0);
     // A limited tracker keeps its full size with fewer turns (like the semicircle): empty slots, and the +N's room.
     if (max > 0) {
       entries = padWindow(entries, { placement, max });
@@ -333,7 +459,6 @@ async function prepareContext(combat) {
     entry.style = [entry.ring ? `--dxit-ring: ${entry.ring};` : "", scale, entry.geometry ?? ""].join(" ").trim();
   }
 
-  const current = combat.combatant;
   const isGM = game.user.isGM;
   // The hostile counter and the initiative numbers are for the GM only.
   const hostiles = isGM && setting("showHostiles") && combat.started ? hostileContext(combat) : null;
@@ -353,7 +478,9 @@ async function prepareContext(combat) {
     vertical,
     tooltipDirection: vertical ? "RIGHT" : "DOWN",
     started: combat.started,
-    round: combat.round,
+    round: combat.started ? position.round : combat.round,
+    position: combat.started && Number.isInteger(position.turn) ? { round: position.round, turn: position.turn } : null,
+    piles: entries.filter(e => e.pile).length,
     showRound: setting("showRound"),
     hostiles,
     showStatus: !!setting("showRound") || !!hostiles,
@@ -383,7 +510,7 @@ function ensureElement() {
   element.addEventListener("contextmenu", event => {
     // Never the browser's own menu on the tracker; tokens get Foundry's context menu below.
     if (event.target.closest?.(".dxit-frame")) event.preventDefault();
-    if (event.target.closest?.(".dxit-chip")) liftContextMenu();
+    if (event.target.closest?.(MENU_TARGETS)) liftContextMenu();
   });
   createContextMenu(element);
   element.addEventListener("pointerdown", onGripDown);
@@ -521,7 +648,7 @@ function removeGuides() {
 
 function applyLook() {
   const vertical = setting("orientation") === "vertical";
-  element.className = [
+  const className = [
     "dxit",
     `dxit--${vertical ? "vertical" : "horizontal"}`,
     `dxit--layout-${setting("layout")}`,
@@ -529,14 +656,32 @@ function applyLook() {
     `dxit--theme-${setting("theme")}`,
     ...(setting("layout") === "arc" && setting("arcFlip") ? ["dxit--arc-flip"] : [])
   ].join(" ");
-  element.style.setProperty("--dxit-size", `${clamp(setting("size"), 24, 96, 36)}px`);
-  element.style.setProperty("--dxit-accent", Color.from(setting("accent") || "#ff6400").css);
-  element.style.setProperty("--dxit-bg-alpha", String(clamp(setting("opacity"), 0, 100, 70) / 100));
+  const size = `${clamp(setting("size"), 24, 96, 36)}px`;
+  const accent = Color.from(setting("accent") || "#ff6400").css;
+  const alpha = String(clamp(setting("opacity"), 0, 100, 70) / 100);
+  element.className = className;
+  element.style.setProperty("--dxit-size", size);
+  element.style.setProperty("--dxit-accent", accent);
+  element.style.setProperty("--dxit-bg-alpha", alpha);
+  return [className, size, accent, alpha].join("|");
 }
 
 /* -------------------------------------------- */
 /*  Render                                      */
 /* -------------------------------------------- */
+
+/**
+ * How long the slides of this render take: longer when the current turn moved several turns at once (past dead
+ * ones), so a long way doesn't look like a jump.
+ */
+function slideTiming(combat, position, fresh) {
+  const n = combat.turns.length;
+  const was = lastShownPos?.combatId === combat.id ? lastShownPos : null;
+  const steps = !fresh && was && position ? turnPosition(position, n) - turnPosition(was, n) : 0;
+  lastShownPos = position ? { combatId: combat.id, ...position } : null;
+  const duration = steps > 1 ? Math.min(MOVE_MS + (steps - 1) * 60, MOVE_MAX_MS) : MOVE_MS;
+  return { duration, easing: EASE };
+}
 
 async function render() {
   const id = ++renderId;
@@ -554,6 +699,8 @@ async function render() {
     element = null;
     lastDefeated = null;
     lastDead = null;
+    lastHtml = null;
+    lastShownPos = null;
     return;
   }
   const context = await prepareContext(combat);
@@ -563,9 +710,14 @@ async function render() {
   if (id !== renderId) return;
   const fresh = !element?.isConnected;
   ensureElement();
+  const look = applyLook();
+  // Nothing changed (e.g. the server confirming a turn this client already shows): leave the slides running.
+  if (!fresh && html === lastHtml && look === lastLook) return;
+  lastHtml = html;
+  lastLook = look;
+  const timing = slideTiming(combat, context.position, fresh);
   const before = fresh ? new Map() : chipRects();
   const leaving = fresh ? [] : arcChipsBefore();
-  applyLook();
   element.innerHTML = html;
   attachFlameLayer(element);
   markNewDefeats(combat, fresh);
@@ -573,13 +725,15 @@ async function render() {
   fitPillEndTurn();
   bindChips();
   place();
-  animateChips(before, fresh);
-  slideArcChips(before, leaving, fresh);
+  animateChips(before, fresh, timing);
+  slideArcChips(before, leaving, fresh, timing);
+  slideIntoPiles(before, fresh, timing);
   renderCount++;
   lastRender = {
     layout: ["ribbon", "pill", "arc"].includes(setting("layout")) ? setting("layout") : "other",
     vertical: context.vertical,
-    chips: context.entries.filter(e => !e.divider && !e.slot).length,
+    chips: context.entries.filter(e => !e.divider && !e.slot && !e.pile).length,
+    piles: context.piles,
     slots: context.entries.filter(e => e.slot).length,
     more: context.more,
     expanded,
@@ -669,14 +823,26 @@ function fitPillEndTurn() {
 /** Everything that moves between renders: the chips (by combatant id) and [data-flip] parts, plus the frame size. */
 const FLIP_SELECTOR = ".dxit-chip, [data-flip]";
 const flipKey = el => el.dataset.flip ?? `c:${el.dataset.combatantId}`;
+/** The combatant ids in a pile element (none for anything else). */
+const pileMembers = el => (el?.dataset?.members ?? "").split(" ").filter(Boolean);
+/** Where a part that is new under its key was before: a token that left a pile, or a pile that took over another's members. */
+function rectBefore(el, before) {
+  const id = el.dataset.combatantId;
+  if (id && !el.classList.contains("dxit-chip--leaving")) return before.get(`m:${id}`);
+  for (const member of pileMembers(el)) if (before.has(`m:${member}`)) return before.get(`m:${member}`);
+  return undefined;
+}
 
 /** Screen rectangles of the moving parts, and the frame's size in CSS pixels. */
 function chipRects() {
   const rects = new Map();
   for (const el of element.querySelectorAll(FLIP_SELECTOR)) {
     const rect = el.getBoundingClientRect();
-    rects.set(flipKey(el), { left: rect.left, top: rect.top, width: rect.width, height: rect.height,
-      cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2, rotate: Number(el.dataset.rotate) || 0 });
+    const box = { left: rect.left, top: rect.top, width: rect.width, height: rect.height,
+      cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2, rotate: Number(el.dataset.rotate) || 0 };
+    rects.set(flipKey(el), box);
+    // A pile's members are where the pile is (m:<id>), so a token leaving a pile slides out of it.
+    for (const id of pileMembers(el)) rects.set(`m:${id}`, box);
   }
   const frame = element.querySelector(".dxit-frame");
   if (frame) rects.set("frame", { width: frame.offsetWidth, height: frame.offsetHeight });
@@ -718,7 +884,7 @@ function arcChipsBefore() {
   const arc = element?.querySelector(".dxit-list.dxit-arc");
   if (!arc) return [];
   return [...arc.querySelectorAll(".dxit-chip")].map(chip => ({
-    id: chip.dataset.combatantId, side: Number(chip.dataset.side) || 0, html: chip.outerHTML
+    id: flipKey(chip), members: pileMembers(chip), side: Number(chip.dataset.side) || 0, html: chip.outerHTML
   }));
 }
 
@@ -733,11 +899,10 @@ const parseSlot = value => {
  * past the other end and fade, instead of popping in and out. The arc keeps its size, so old and new positions are in
  * the same box.
  */
-function slideArcChips(before, leaving, fresh) {
+function slideArcChips(before, leaving, fresh, timing) {
   const arc = element.querySelector(".dxit-list.dxit-arc");
   if (fresh || !arc || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
   const exits = { [-1]: parseSlot(arc.dataset.exitBefore), [1]: parseSlot(arc.dataset.exitAfter) };
-  const timing = { duration: MOVE_MS, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" };
   const offsetTo = (chip, slot) => {
     const dx = slot.x + slot.d / 2 - (chip.offsetLeft + chip.offsetWidth / 2);
     const dy = slot.y + slot.d / 2 - (chip.offsetTop + chip.offsetHeight / 2);
@@ -748,13 +913,15 @@ function slideArcChips(before, leaving, fresh) {
   const oldSide = new Map(leaving.map(old => [old.id, old.side]));
   const wrapped = new Set();
   for (const chip of arc.querySelectorAll(".dxit-chip")) {
-    const was = oldSide.get(chip.dataset.combatantId);
+    const was = oldSide.get(flipKey(chip));
     const now = Number(chip.dataset.side) || 0;
-    if (was && now && was !== now) wrapped.add(chip.dataset.combatantId);
+    if (was && now && was !== now) wrapped.add(flipKey(chip));
   }
-  // Joining: from the end it comes in at.
+  // Joining: from the end it comes in at (not a token leaving a pile, or a pile made of tokens already there).
   for (const chip of arc.querySelectorAll(".dxit-chip")) {
-    if (before.has(`c:${chip.dataset.combatantId}`) && !wrapped.has(chip.dataset.combatantId)) continue;
+    const key = flipKey(chip);
+    if (before.has(key) && !wrapped.has(key)) continue;
+    if (!before.has(key) && (rectBefore(chip, before) || pileMembers(chip).some(id => before.has(`c:${id}`)))) continue;
     const slot = exits[Number(chip.dataset.side)];
     if (!slot) continue;
     chip.getAnimations().forEach(a => a.cancel());
@@ -762,9 +929,15 @@ function slideArcChips(before, leaving, fresh) {
       { transformOrigin: "center", transform: "none" }], timing);
   }
   // Leaving: a copy of the old chip slides past its end and fades, then goes away.
-  const present = new Set([...arc.querySelectorAll(".dxit-chip")].map(c => c.dataset.combatantId));
+  // Still there, on its own or in a pile, under its own key or as members: not leaving.
+  const present = new Set();
+  for (const chip of arc.querySelectorAll(".dxit-chip")) {
+    present.add(flipKey(chip));
+    for (const id of pileMembers(chip)) present.add(`c:${id}`);
+  }
   for (const old of leaving) {
     if ((present.has(old.id) && !wrapped.has(old.id)) || !old.side) continue;
+    if (old.members.some(id => present.has(`c:${id}`))) continue;
     const slot = exits[old.side];
     if (!slot) continue;
     const holder = document.createElement("template");
@@ -781,16 +954,49 @@ function slideArcChips(before, leaving, fresh) {
 }
 
 /**
+ * A token that has just gone into a pile of the dead: a grey copy slides from where the token was into the pile and
+ * fades out there.
+ */
+function slideIntoPiles(before, fresh, timing) {
+  if (fresh || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+  const box = element.getBoundingClientRect();
+  // Screen pixels to the tracker's own CSS pixels (page zoom, interface scaling).
+  const sx = element.offsetWidth ? box.width / element.offsetWidth : 1;
+  const sy = element.offsetHeight ? box.height / element.offsetHeight : 1;
+  for (const pile of element.querySelectorAll(".dxit-pile")) {
+    const to = pile.getBoundingClientRect();
+    for (const member of pile.querySelectorAll(".dxit-pile-member")) {
+      const from = before.get(`c:${member.dataset.combatantId}`);
+      if (!from || !from.width) continue;
+      const ghost = document.createElement("div");
+      ghost.className = "dxit-pile-ghost";
+      ghost.setAttribute("aria-hidden", "true");
+      Object.assign(ghost.style, {
+        left: `${(from.left - box.left) / sx}px`, top: `${(from.top - box.top) / sy}px`,
+        width: `${from.width / sx}px`, height: `${from.height / sy}px`
+      });
+      const img = member.querySelector("img")?.cloneNode();
+      if (img) ghost.append(img);
+      element.append(ghost);
+      const dx = (to.left + to.width / 2 - (from.left + from.width / 2)) / sx;
+      const dy = (to.top + to.height / 2 - (from.top + from.height / 2)) / sy;
+      const scale = Math.max(0.3, (to.width / from.width) * 0.6);
+      ghost.animate([{ transform: "none", opacity: 0.6 }, { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0 }], timing)
+        .finished.finally(() => ghost.remove());
+    }
+  }
+}
+
+/**
  * Slides every chip from where it was to where it is now, growing or shrinking on the way (FLIP); the End turn
  * button, the button row and the round number slide along, and the frame grows or shrinks smoothly to its new size.
  * New parts fade in. Nothing animates when the player prefers reduced motion.
  */
-function animateChips(before, fresh) {
+function animateChips(before, fresh, timing) {
   if (fresh || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-  const timing = { duration: MOVE_MS, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" };
   for (const el of element.querySelectorAll(FLIP_SELECTOR)) {
     const isChip = el.classList.contains("dxit-chip");
-    const old = before.get(flipKey(el));
+    const old = before.get(flipKey(el)) ?? (isChip ? rectBefore(el, before) : undefined);
     const now = el.getBoundingClientRect();
     if (!now.width && !now.height) continue;
     if (el.classList.contains("dxit-divider")) {
@@ -850,12 +1056,13 @@ function animateChips(before, fresh) {
 }
 
 /** Re-renders the tracker, at most a few times a second. */
-export const refresh = foundry.utils.debounce(() => {
+export function refreshNow() {
   render().catch(err => {
     console.error(`${MODULE_ID} | render failed`, err);
     crumb("error.caught", { area: "render", error: errorName(err) });
   });
-}, 50);
+}
+export const refresh = foundry.utils.debounce(refreshNow, 50);
 
 /** Shows or hides the tracker for this user (the "Show the tracker" setting). */
 export async function toggle(force) {
@@ -871,7 +1078,9 @@ export function markHovered(tokenDoc, hovered) {
   const combat = trackedCombat();
   const ids = (combat?.combatants ?? []).filter(c => c.tokenId === tokenDoc?.id).map(c => c.id);
   for (const id of ids) {
-    element.querySelector(`.dxit-chip[data-combatant-id="${CSS.escape(id)}"]`)?.classList.toggle("dxit-chip--hovered", !!hovered);
+    for (const el of element.querySelectorAll(`:is(.dxit-chip, .dxit-pile-member)[data-combatant-id="${CSS.escape(id)}"]`)) {
+      el.classList.toggle("dxit-chip--hovered", !!hovered);
+    }
   }
 }
 
@@ -879,13 +1088,42 @@ export function markHovered(tokenDoc, hovered) {
 /*  Interaction                                 */
 /* -------------------------------------------- */
 
+/** A token in the tracker: a chip, or a token in a pile of the dead (piles themselves are not one combatant). */
+const MENU_TARGETS = ".dxit-chip:not(.dxit-pile), .dxit-pile-member";
+
 function combatantOf(el) {
-  const id = el?.closest?.(".dxit-chip")?.dataset.combatantId;
+  const id = el?.closest?.("[data-combatant-id]")?.dataset.combatantId;
   return id ? trackedCombat()?.combatants.get(id) ?? null : null;
 }
 
+/**
+ * A pile's fan opens centred on the pile; near the edge of the screen it is moved back onto it (by --dxit-fan-dx/dy,
+ * in the tracker's CSS pixels). Uses layout sizes, so the fan's opening animation doesn't matter.
+ */
+function keepFanOnScreen(pile) {
+  const fan = pile.querySelector(".dxit-pile-fan");
+  if (!fan) return;
+  const box = element.getBoundingClientRect();
+  const sx = element.offsetWidth ? box.width / element.offsetWidth : 1;
+  const sy = element.offsetHeight ? box.height / element.offsetHeight : 1;
+  const at = pile.getBoundingClientRect();
+  const vp = viewport();
+  const margin = 4;
+  const w = fan.offsetWidth * sx;
+  const h = fan.offsetHeight * sy;
+  const shift = (centre, size, max) => {
+    const start = centre - size / 2;
+    if (start < margin) return margin - start;
+    if (start + size > max - margin) return Math.max(margin - start, max - margin - (start + size));
+    return 0;
+  };
+  fan.style.setProperty("--dxit-fan-dx", `${shift(at.left + at.width / 2, w, vp.width) / sx}px`);
+  fan.style.setProperty("--dxit-fan-dy", `${shift(at.top + at.height / 2, h, vp.height) / sy}px`);
+}
+
 function bindChips() {
-  for (const chip of element.querySelectorAll(".dxit-chip")) {
+  for (const pile of element.querySelectorAll(".dxit-pile")) pile.addEventListener("pointerenter", () => keepFanOnScreen(pile));
+  for (const chip of element.querySelectorAll(MENU_TARGETS)) {
     chip.addEventListener("pointerenter", event => {
       const token = combatantOf(chip)?.token?.object;
       if (token?.visible && !token.controlled) token._onHoverIn?.(event, { hoverOutOthers: true });
@@ -933,7 +1171,7 @@ function createContextMenu(root) {
     },
     callback: target => goToTurn(menuCombatant(target))
   }];
-  new ContextMenu(root, ".dxit-chip", entries, { jQuery: false, fixed: true });
+  new ContextMenu(root, MENU_TARGETS, entries, { jQuery: false, fixed: true });
 }
 
 /**
@@ -955,6 +1193,7 @@ function goToTurn(combatant) {
   if (!game.user.isGM || !combat?.started || !combatant) return;
   const turn = combat.turns.findIndex(c => c.id === combatant.id);
   if (turn < 0 || turn === combat.turn) return;
+  pending = null;
   crumb("tracker.goToTurn", { round: combat.round, fromTurn: combat.turn, toTurn: turn });
   return combat.update({ turn }, { [MODULE_ID]: { [JUMP_OPTION]: true } });
 }
@@ -981,13 +1220,14 @@ async function onAction(event, action) {
       expanded = !expanded;
       return refresh();
     case "previous":
+      pending = null;
       if (game.user.isGM) return combat?.previousTurn();
       return;
     case "next":
-      if (game.user.isGM) return combat?.nextTurn();
+      if (game.user.isGM) return advance(combat);
       return;
     case "endTurn":
-      if (combat?.started && combat.combatant?.isOwner) return combat.nextTurn();
+      if (combat?.started && combat.combatant?.isOwner) return advance(combat);
       return;
     case "start":
       if (game.user.isGM) return combat?.startCombat();
@@ -998,6 +1238,19 @@ async function onAction(event, action) {
       return;
     case "popout":
       if (game.user.isGM) return ui.combat?.renderPopout?.();
+  }
+}
+
+/** Next turn, drawn on the click (predictNextTurn); if the server refuses it, the tracker goes back. */
+async function advance(combat) {
+  if (!combat) return;
+  predictNextTurn(combat);
+  try {
+    return await combat.nextTurn();
+  } catch (err) {
+    pending = null;
+    refresh();
+    throw err;
   }
 }
 

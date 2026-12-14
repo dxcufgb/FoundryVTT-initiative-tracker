@@ -12,7 +12,8 @@
       "EndTurn": "End turn",
       "Popout": "Open the full combat tracker",
       "Hostiles": "Hostiles still standing",
-      "RollNPCs": "Roll initiative for every NPC that hasn't rolled"
+      "RollNPCs": "Roll initiative for every NPC that hasn't rolled",
+      "Pile": "{count} dead"
     },
     "Tooltip": {
       "Initiative": "Initiative",
@@ -159,6 +160,10 @@
       "deathFlames": {
         "Name": "Flames when a combatant dies",
         "Hint": "A short burst of flames on a combatant's token in the tracker when it dies (marked defeated or dead, or an NPC at 0 on its first bar), if its token is shown in the tracker at that moment."
+      },
+      "groupDead": {
+        "Name": "Pile up the dead from",
+        "Hint": "This many dead combatants in a row (or more) take up one place in the tracker: a pile of grey tokens with a count. Hover the pile to see every token in it. A combatant joins the pile once its death has played out. The current turn is never piled, and player characters only when they have the Dead status: one that is down or marked defeated stays on its own. 0 turns it off."
       },
       "badgeScale": {
         "Name": "Size of the numbers on tokens",

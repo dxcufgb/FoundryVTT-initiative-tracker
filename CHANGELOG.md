@@ -2,6 +2,14 @@
 
 ## 0.1.2
 
+- Piles of the dead: three or more dead combatants in a row take one place in the tracker, as a pile of grey tokens
+  with a count. Hover the pile to fan it out and see (and click) every token in it. A combatant joins the pile once
+  its death has played out. Player characters that are down or marked defeated are never piled, only with the Dead
+  status. New client setting "Pile up the dead from" (0 turns it off).
+- Skipping dead turns is one smooth slide: the tracker goes straight to the next living combatant instead of landing
+  on each dead one and hopping on. The client whose Next or End turn button was pressed starts moving on the click,
+  without waiting for the server, and every slide uses an even curve, so it no longer seems to stop before it's done.
+
 - Optional support for Dxcufgb's Debug Recorder: while a GM records, the tracker adds its state (counts and
   settings only, no names) and the main steps it takes to the bug report file. Nothing changes without the recorder.
 
