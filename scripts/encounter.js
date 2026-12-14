@@ -117,12 +117,29 @@ export function primeEncounter(combat = game.combat) {
 }
 
 export function forgetEncounter(combat) {
-  if (combat) lastStanding.delete(combat.id);
+  if (!combat) return;
+  lastStanding.delete(combat.id);
+  lastPosition.delete(combat.id);
+  lastMove.delete(combat.id);
 }
 
 let skipping = false;
 /** combat id -> {round, turn} at the last update, to tell a step back from a step forward. */
 const lastPosition = new Map();
+/** combat id -> how the turn last moved, on every client: {forward, jump}. */
+const lastMove = new Map();
+
+/**
+ * Will the turn move on past the dead combatant whose turn it is? True when "skip dead" is on and the turn last moved
+ * forward (not a step back, not Go to Turn): the tracker then already shows the next living turn as the current one,
+ * so every client draws one slide instead of one per skipped turn. Every client knows, not just the GM.
+ * @param {Combat} combat
+ */
+export function skipsDead(combat) {
+  if (!combat?.started || !game.settings.get(MODULE_ID, "skipDead")) return false;
+  const move = lastMove.get(combat.id);
+  return !!move && move.forward && !move.jump;
+}
 
 /** Option on a turn change made by the tracker's right-click jump: never skipped. */
 export const JUMP_OPTION = "jumpToTurn";
@@ -141,8 +158,10 @@ export function skipDeadTurn(combat, options = {}) {
   const before = lastPosition.get(combat.id);
   const now = { round: combat.round, turn: combat.turn };
   lastPosition.set(combat.id, now);
+  const jump = !!options?.[MODULE_ID]?.[JUMP_OPTION];
+  lastMove.set(combat.id, { forward: !movedBackwards(before, now, options?.direction), jump });
   if (!isResponsibleGM() || !game.settings.get(MODULE_ID, "skipDead") || skipping) return;
-  if (options?.[MODULE_ID]?.[JUMP_OPTION]) return;
+  if (jump) return;
   if (movedBackwards(before, now, options?.direction)) return;
   if (!combat.started || !combat.combatant || !isDead(combat.combatant)) return;
   if (!combat.combatants.some(c => !isDead(c))) return;

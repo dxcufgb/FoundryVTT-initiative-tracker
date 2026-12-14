@@ -21,7 +21,7 @@
  */
 import { MODULE_ID, isResponsibleGM } from "./util.js";
 import { registerSettings, resetLook, LOOK_DEFAULTS } from "./settings.js";
-import { refresh, toggle, place, markHovered, trackedCombat, visibleCombatants, forgetRevealed, trackerDebugState } from "./tracker.js";
+import { refresh, refreshNow, toggle, place, markHovered, trackedCombat, visibleCombatants, forgetRevealed, trackerDebugState } from "./tracker.js";
 import { refreshBadges, clearBadges, badgeCount } from "./badges.js";
 import { orderNumbers } from "./order.js";
 import { checkEncounter, primeEncounter, forgetEncounter, skipDeadTurn, encounterDebugState, JUMP_OPTION } from "./encounter.js";
@@ -96,7 +96,7 @@ Hooks.on("collapseSidebar", () => place());
 Hooks.on("renderSceneNavigation", () => place());
 
 for (const hook of [
-  "createCombat", "updateCombat", "deleteCombat", "combatStart",
+  "createCombat", "deleteCombat", "combatStart",
   "createCombatant", "updateCombatant", "deleteCombatant"
 ]) Hooks.on(hook, refreshAll);
 
@@ -124,15 +124,21 @@ Hooks.on("combatStart", combat => {
   crumb("combat.start", game.user.isGM ? { turns: combat?.turns?.length ?? 0 } : {});
   primeEncounter(combat);
 });
-// A dead combatant's turn came up: the responsible GM moves on (setting "skipDead").
+// A turn change: remember which way it went (the tracker looks ahead past the dead only when moving forward), the
+// responsible GM moves on past a dead combatant (setting "skipDead"), and the tracker is drawn at once (no debounce).
 Hooks.on("updateCombat", (combat, changes, options) => {
-  if (!("turn" in changes || "round" in changes)) return;
-  if (combat === trackedCombat()) {
-    const direction = Number(options?.direction);
-    crumb("combat.turn", { round: combat.round, turn: combat.turn, direction: Number.isFinite(direction) ? direction : 0,
-      jump: !!options?.[MODULE_ID]?.[JUMP_OPTION] });
+  const turnChange = "turn" in changes || "round" in changes;
+  if (turnChange) {
+    if (combat === trackedCombat()) {
+      const direction = Number(options?.direction);
+      crumb("combat.turn", { round: combat.round, turn: combat.turn, direction: Number.isFinite(direction) ? direction : 0,
+        jump: !!options?.[MODULE_ID]?.[JUMP_OPTION] });
+    }
+    skipDeadTurn(combat, options);
   }
-  skipDeadTurn(combat, options);
+  if (turnChange && combat === trackedCombat()) refreshNow();
+  else refresh();
+  refreshBadges();
 });
 Hooks.on("combatStart", combat => skipDeadTurn(combat));
 Hooks.on("deleteCombat", combat => {

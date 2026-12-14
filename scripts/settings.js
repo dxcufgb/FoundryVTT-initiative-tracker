@@ -33,6 +33,7 @@ export const LOOK_DEFAULTS = Object.freeze({
   showControls: true,
   tokenBadges: true,
   deathFlames: true,
+  groupDead: 3,
   badgeScale: 100
 });
 
@@ -100,6 +101,7 @@ export function registerSettings(onLookChange, onBadgeChange, onPositionChange =
   client("showControls", { ...named("showControls"), type: Boolean });
   client("tokenBadges", { ...named("tokenBadges"), type: Boolean });
   client("deathFlames", { ...named("deathFlames"), type: Boolean });
+  client("groupDead", { ...named("groupDead"), type: Number, range: { min: 0, max: 10, step: 1 } });
   client("badgeScale", { ...named("badgeScale"), type: Number, range: { min: 50, max: 200, step: 10 } });
 
   // Where the player dropped the tracker: {x, y} = the screen position of its top-left corner (the grip), plus
