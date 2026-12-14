@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2
+## 0.1.5
 
 - Piles of the dead: three or more dead combatants in a row take one place in the tracker, as a pile of grey tokens
   with a count. Hover the pile to fan it out and see (and click) every token in it. A combatant joins the pile once
@@ -9,6 +9,17 @@
 - Skipping dead turns is one smooth slide: the tracker goes straight to the next living combatant instead of landing
   on each dead one and hopping on. The client whose Next or End turn button was pressed starts moving on the click,
   without waiting for the server, and every slide uses an even curve, so it no longer seems to stop before it's done.
+
+## 0.1.4
+
+- On the semicircle, the buttons, the grip and the counters sit closer to the arc's ends instead of the middle of its
+  box, where the arc curves away from them.
+
+## 0.1.3
+
+- An NPC that is Unconscious but still has hit points left is no longer treated as dead (its turn isn't skipped).
+
+## 0.1.2
 
 - Optional support for Dxcufgb's Debug Recorder: while a GM records, the tracker adds its state (counts and
   settings only, no names) and the main steps it takes to the bug report file. Nothing changes without the recorder.
