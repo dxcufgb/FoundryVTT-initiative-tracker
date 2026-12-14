@@ -50,6 +50,17 @@ export function isDead(combatant) {
   return !combatant.actor?.hasPlayerOwner && atZero(combatant);
 }
 
+/**
+ * Dead for good, for the tracker's piles of the dead: dead (isDead), and a player character only with the Dead status.
+ * A player character that is down or marked defeated (unconscious, making death saves) is still in the fight and keeps
+ * its own place in the tracker.
+ */
+export function isGone(combatant) {
+  if (!isDead(combatant)) return false;
+  if (!(combatant.hasPlayerOwner ?? combatant.actor?.hasPlayerOwner)) return true;
+  return !!combatant.actor?.statuses?.has?.("dead");
+}
+
 /** Is the combatant still standing: not defeated and not down? */
 export function isStanding(combatant) {
   if (combatant.isDefeated || isDown(combatant)) return false;

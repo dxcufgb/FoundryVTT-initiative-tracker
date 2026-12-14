@@ -11,7 +11,7 @@
  * the same markup changes nothing, so slides already running carry on.
  */
 import { MODULE_ID, TEMPLATE_PATH, escapeHTML, setting, clamp, t } from "./util.js";
-import { countHostiles, isDown, isDead, skipsDead, JUMP_OPTION } from "./encounter.js";
+import { countHostiles, isDown, isDead, isGone, skipsDead, JUMP_OPTION } from "./encounter.js";
 import { spawnFlames, attachFlameLayer, activeFlames } from "./flames.js";
 import { crumb, errorName } from "./debug-recorder.js";
 import { windowTurns, padWindow, arcLayout, arcSideCount, arcExits, healthFraction, clampAnchor, sizeFactor, snapToCentre, nextShown, isRevealed,
@@ -235,6 +235,8 @@ async function turnData(c, currentId) {
     down,
     // The skull is for the dead only (defeated, Dead, an NPC at 0); a player character at 0 is just down.
     dead: isDead(c),
+    // Only these go into a pile of the dead: never a player character that is just down or marked defeated.
+    gone: isGone(c),
     // A fallen combatant's ring is grey, whatever its disposition or player colour.
     ring: c.isDefeated || down ? "#7a7a7a" : ringColor(c),
     hp: hp === null ? null : { pct: Math.round(hp * 100), low: hp <= 0.25 },
@@ -294,7 +296,8 @@ function predictNextTurn(combat) {
 /**
  * Piles of the dead (setting "groupDead"): runs of dead combatants in a row become one pile. A combatant that has just
  * died stays on its own until its dying animation has played, then slides into the pile. The current turn never goes
- * into a pile, nor does a player character at 0 (dying, not dead: isDead).
+ * into a pile, nor does a player character unless it has the Dead status (down or marked defeated, it is still in
+ * the fight: isGone).
  * @param {object[]} turns  turnData entries, in initiative order
  * @returns {{list: object[], pileOf: Map<string, string>}}  the list with piles, and member id -> pile id
  */
@@ -303,7 +306,7 @@ function pileUp(turns) {
   const now = Date.now();
   let wait = Infinity;
   for (const turn of turns) {
-    if (!turn.dead) {
+    if (!turn.gone) {
       deadSince.delete(turn.id);
       continue;
     }

@@ -163,7 +163,7 @@
       },
       "groupDead": {
         "Name": "Pile up the dead from",
-        "Hint": "This many dead combatants in a row (or more) take up one place in the tracker: a pile of grey tokens with a count. Hover the pile to see every token in it. A combatant joins the pile once its death has played out. The current turn and player characters at 0 (making death saves) are never piled. 0 turns it off."
+        "Hint": "This many dead combatants in a row (or more) take up one place in the tracker: a pile of grey tokens with a count. Hover the pile to see every token in it. A combatant joins the pile once its death has played out. The current turn is never piled, and player characters only when they have the Dead status: one that is down or marked defeated stays on its own. 0 turns it off."
       },
       "badgeScale": {
         "Name": "Size of the numbers on tokens",

@@ -66,7 +66,8 @@ settings, so every player sets it up their own way. No build step, no npm depend
   one even curve (`EASE`), a bit longer when the current turn moved several turns (`slideTiming`).
 - Piles of the dead (client setting `groupDead`, 0 = off): runs of at least that many dead (`isDead`) combatants in a
   row, among those this user is shown, become one `.dxit-chip.dxit-pile` (`data-flip="pile:<first id>"`,
-  `data-members`). Never the current turn, never across the round line, never a player character at 0. A combatant
+  `data-members`). Only `isGone` combatants: a player character only with the Dead status, never one that is down
+  or marked defeated. Never the current turn, never across the round line. A combatant
   joins only `PILE_DELAY` after this client saw it die (dying fade, skull and flames play on its own chip), then a
   ghost slides into the pile (`slideIntoPiles`). Hover fans the pile out (`.dxit-pile-fan`, an overlay that moves
   nothing); its `.dxit-pile-member`s take clicks, hover and the context menu like chips. A pile is one slot for the
