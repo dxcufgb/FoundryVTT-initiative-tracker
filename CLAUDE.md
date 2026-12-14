@@ -31,7 +31,8 @@ settings, so every player sets it up their own way. No build step, no npm depend
   combatants' turns (`isDead`: defeated, Dead, or an NPC at 0 on bar1 — Unconscious alone is not dead; never a player character at 0), one `nextTurn` at a time; not on a step back
   (`movedBackwards`) or Go to Turn from the tracker's context menu (update option `{[MODULE_ID]: {jumpToTurn: true}}`). World setting `skipDead`.
   Every client remembers the last turn change (`lastMoveOf`); `skipsDead` holds only while the turn is still where a
-  forward, non-jump change put it onto an already dead combatant, a GM is online and it is still dead. One that dies
+  forward, non-jump change put it onto an already dead combatant, a GM is online, it is still dead and at most
+  `SKIP_WAIT_MS` have passed (a failed skip shows the real turn again on every client). One that dies
   during its own turn keeps it (nothing skips it).
 - `scripts/badges.js` – the numbers on tokens: a PIXI container per token, child of the Token object, re-attached from
   `drawToken` because a token redraw destroys its children.

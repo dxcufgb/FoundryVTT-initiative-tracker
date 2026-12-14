@@ -143,6 +143,12 @@ const lastPosition = new Map();
  */
 const lastMove = new Map();
 
+/**
+ * How long every client trusts that the GM is moving the turn on past a dead combatant. If the turn hasn't moved by
+ * then (the GM's skip failed, or the GM left), the tracker shows the dead combatant's turn again.
+ */
+export const SKIP_WAIT_MS = 4000;
+
 /** The last turn change of the combat seen on this client (see lastMove), or null. */
 export function lastMoveOf(combat) {
   return (combat && lastMove.get(combat.id)) ?? null;
@@ -160,6 +166,7 @@ export function skipsDead(combat) {
   if (!combat?.started || !game.settings.get(MODULE_ID, "skipDead") || !game.users?.activeGM) return false;
   const move = lastMove.get(combat.id);
   if (!move?.landedDead || move.round !== combat.round || move.turn !== combat.turn) return false;
+  if (Date.now() - move.at > SKIP_WAIT_MS) return false;
   return !!combat.combatant && isDead(combat.combatant);
 }
 

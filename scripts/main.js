@@ -24,7 +24,7 @@ import { registerSettings, resetLook, LOOK_DEFAULTS } from "./settings.js";
 import { refresh, refreshNow, toggle, place, markHovered, trackedCombat, visibleCombatants, forgetRevealed, trackerDebugState } from "./tracker.js";
 import { refreshBadges, clearBadges, badgeCount } from "./badges.js";
 import { orderNumbers } from "./order.js";
-import { checkEncounter, primeEncounter, forgetEncounter, skipDeadTurn, encounterDebugState, JUMP_OPTION } from "./encounter.js";
+import { checkEncounter, primeEncounter, forgetEncounter, skipDeadTurn, encounterDebugState, lastMoveOf, SKIP_WAIT_MS, JUMP_OPTION } from "./encounter.js";
 import { registerDebugRecorder, crumb } from "./debug-recorder.js";
 
 function refreshAll() {
@@ -135,6 +135,9 @@ Hooks.on("updateCombat", (combat, changes, options) => {
         jump: !!options?.[MODULE_ID]?.[JUMP_OPTION] });
     }
     skipDeadTurn(combat, options);
+    // The tracker shows the next living turn while the GM skips this dead one; if the turn hasn't moved on by
+    // SKIP_WAIT_MS (the skip failed, on any client's view), draw it again so the real turn shows.
+    if (lastMoveOf(combat)?.landedDead) setTimeout(() => refresh(), SKIP_WAIT_MS + 50);
   }
   if (turnChange && combat === trackedCombat()) refreshNow();
   else refresh();
